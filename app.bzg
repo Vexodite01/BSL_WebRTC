@@ -1,8 +1,19 @@
 include("lib/http.bzg");
 
 var server = http(443);
-var peer1 = -1;
-var peer2 = -1;
+
+// 5 participant slots, -1 means empty
+var peers = [-1, -1, -1, -1, -1];
+var MAX_PEERS = 5;
+
+function findSlot(id) {
+    for (var i = 0; i < MAX_PEERS; i++) {
+        if (peers[i] == id) {
+            return i;
+        }
+    }
+    return -1;
+}
 
 server.get = function (path, request) {
     if (path == "/") {
@@ -16,41 +27,57 @@ server.get = function (path, request) {
 server.onConnect = function (clientId, path) {
     if (path != "/signal") {
         server.send(clientId, "invalid-path");
-    } else if (peer1 == -1) {
-        peer1 = clientId;
-        if (peer2 == -1) {
-            server.send(peer1, "waiting");
-        } else {
-            server.send(peer1, "ready");
-            server.send(peer2, "offer");
-        }
-    } else if (peer2 == -1) {
-        peer2 = clientId;
-        server.send(peer2, "ready");
-        server.send(peer1, "offer");
-    } else {
-        server.send(clientId, "full");
+        return;
     }
+
+    var slot = findSlot(-1);
+    if (slot == -1) {
+        server.send(clientId, "full");
+        return;
+    }
+
+    // Tell existing members, and collect their IDs for the newcomer
+    var list = "";
+    for (var i = 0; i < MAX_PEERS; i++) {
+        if (peers[i] != -1) {
+            if (list != "") {
+                list = list + ",";
+            }
+            list = list + peers[i];
+            server.send(peers[i], "{\"type\":\"peer-joined\",\"peerId\":" + clientId + "}");
+        }
+    }
+
+    peers[slot] = clientId;
+    server.send(clientId, "{\"type\":\"welcome\",\"id\":" + clientId + ",\"peers\":[" + list + "]}");
 };
 
+// Relay offer/answer/candidate to the member named in "to"
 server.onData = function (message, clientId) {
-    if (clientId == peer1 && peer2 != -1) {
-        server.send(peer2, message);
-    } else if (clientId == peer2 && peer1 != -1) {
-        server.send(peer1, message);
+    if (findSlot(clientId) == -1) {
+        return;
     }
+
+    var data = parseJSON(message);
+    var target = data.to;
+    if (target == -1 || target == clientId || findSlot(target) == -1) {
+        return;
+    }
+
+    data.from = clientId; // set by server so it can't be faked
+    server.send(target, stringifyJSON(data));
 };
 
 server.onDisconnect = function (clientId) {
-    if (clientId == peer1) {
-        peer1 = -1;
-        if (peer2 != -1) {
-            server.send(peer2, "peer-left");
-        }
-    } else if (clientId == peer2) {
-        peer2 = -1;
-        if (peer1 != -1) {
-            server.send(peer1, "peer-left");
+    var slot = findSlot(clientId);
+    if (slot == -1) {
+        return;
+    }
+
+    peers[slot] = -1;
+    for (var i = 0; i < MAX_PEERS; i++) {
+        if (peers[i] != -1) {
+            server.send(peers[i], "{\"type\":\"peer-left\",\"peerId\":" + clientId + "}");
         }
     }
 };
