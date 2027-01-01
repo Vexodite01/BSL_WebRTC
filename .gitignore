@@ -1,0 +1,7 @@
+cert/
+*.pem
+*.key
+lib/
+.DS_Store
+Thumbs.db
+.vscode/
